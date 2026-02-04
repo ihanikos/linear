@@ -122,6 +122,32 @@ The following fields are supported:
 - `Created` - Issue creation date
 - `Completed` - Issue completion date (if has completed status)
 
+### GitLab
+
+Open GitLab issues can be imported directly via the GitLab API, including comments.
+
+To create a personal access token:
+
+1. Go to GitLab → User Settings → Access Tokens (https://gitlab.com/-/user_settings/personal_access_tokens)
+2. Create a new token with the `read_api` scope
+3. Copy the token value
+
+For self-hosted GitLab instances, you'll be prompted to enter your instance URL.
+
+Supported fields:
+
+- `title` - Issue title
+- `description` - Issue description
+- `state` - Mapped to Linear status (opened→Backlog, closed→Completed)
+- `labels` - Added as labels
+- `assignees` - First assignee is preserved
+- `web_url` - Link to original issue
+- `created_at` - Issue creation date
+- `closed_at` - Issue completion date
+- `due_date` - Issue due date
+- `weight` - Mapped to Linear priority (1-4 scale)
+- `comments` - Issue comments (system notes are filtered out)
+
 ### GitLab CSV
 
 GitLab issues can be imported into a Linear team from the CSV export file.

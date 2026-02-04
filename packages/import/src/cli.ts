@@ -5,6 +5,7 @@ import inquirerFilePath from "inquirer-file-path";
 import { importIssues } from "./importIssues.ts";
 import { asanaCsvImport } from "./importers/asanaCsv/index.ts";
 import { githubImport } from "./importers/github/index.ts";
+import { gitlabApiImport } from "./importers/gitlabApi/index.ts";
 import { gitlabCsvImporter } from "./importers/gitlabCsv/index.ts";
 import { jiraCsvImport } from "./importers/jiraCsv/index.ts";
 import { linearCsvImporter } from "./importers/linearCsv/index.ts";
@@ -31,6 +32,10 @@ inquirer.registerPrompt("filePath", inquirerFilePath);
           {
             name: "GitHub",
             value: "github",
+          },
+          {
+            name: "GitLab",
+            value: "gitlabApi",
           },
           {
             name: "GitLab (CSV export)",
@@ -69,6 +74,9 @@ inquirer.registerPrompt("filePath", inquirerFilePath);
     switch (importAnswers.service) {
       case "github":
         importer = await githubImport();
+        break;
+      case "gitlabApi":
+        importer = await gitlabApiImport();
         break;
       case "gitlabCsv":
         importer = await gitlabCsvImporter();
