@@ -21,6 +21,7 @@ interface ImportAnswers {
   targetProjectId?: boolean;
   targetTeamId?: string;
   teamName?: string;
+  dryRun?: boolean;
 }
 
 enum IssueStatus {
@@ -29,6 +30,8 @@ enum IssueStatus {
   Completed = "completed",
 }
 
+const MAX_DESCRIPTION_LENGTH = 250000;
+
 const defaultStateColors: Record<IssueStatus, string> = {
   [IssueStatus.Backlog]: "#bec2c8",
   [IssueStatus.Started]: "#f2c94c",
@@ -36,9 +39,57 @@ const defaultStateColors: Record<IssueStatus, string> = {
 };
 
 /**
+ * Extracts the backlink URL from an issue description.
+ * Pattern: [View original issue in SERVICE](URL) or [View original issue in SERVICE](<URL>)
+ * Linear wraps URLs in angle brackets, so we need to handle both formats.
+ */
+const extractBacklinkUrl = (description: string | undefined): string | undefined => {
+  if (!description) {
+    return undefined;
+  }
+
+  const backlinkMatch = description.match(/\[View original issue in [^\]]+\]\(<?([^>)]+)>?\)/);
+  return backlinkMatch ? backlinkMatch[1] : undefined;
+};
+
+/**
+ * Fetches existing issues in a team and builds a map of backlink URLs to issue IDs.
+ */
+const buildExistingIssueUrlMap = async (
+  client: LinearClient,
+  teamId: string
+): Promise<Record<string, { id: string; title: string; url: string }>> => {
+  const team = await client.team(teamId);
+  if (!team) {
+    return {};
+  }
+
+  const existingIssues = await team.paginate(team.issues, {});
+  const urlMap: Record<string, { id: string; title: string; url: string }> = {};
+
+  for (const issue of existingIssues) {
+    const backlinkUrl = extractBacklinkUrl(issue.description);
+    if (backlinkUrl) {
+      urlMap[backlinkUrl] = {
+        id: issue.id,
+        title: issue.title,
+        url: `https://linear.app/issue/${issue.id}`,
+      };
+    }
+  }
+
+  return urlMap;
+};
+
+/**
  * Import issues into Linear via the API.
  */
-export const importIssues = async (apiKey: string, importer: Importer, apiUrl?: string): Promise<void> => {
+export const importIssues = async (
+  apiKey: string,
+  importer: Importer,
+  apiUrl?: string,
+  dryRun = false
+): Promise<void> => {
   const client = new LinearClient({ apiKey, apiUrl });
   const importData = await importer.import();
 
@@ -228,16 +279,38 @@ export const importIssues = async (apiKey: string, importer: Importer, apiUrl?: 
   issuesProgressBar.start(importData.issues.length, 0);
   let issueCursor = 0;
 
+  // Fetch existing issues for duplicate detection
+  spinner = ora("Fetching existing issues for duplicate detection").start();
+  const existingIssueUrlMap = await buildExistingIssueUrlMap(client, teamId);
+  spinner.stop();
+
+  const skippedIssues: {
+    externalUrl: string;
+    linearIssueId: string;
+    linearIssueTitle: string;
+    linearUrl: string;
+  }[] = [];
+
+  const wouldCreateIssues: {
+    title: string;
+    externalUrl: string | undefined;
+  }[] = [];
+
   // Create issues
   for (const issue of importData.issues) {
     const issueDescription = issue.description
       ? await replaceImagesInMarkdown(client, issue.description, importData.resourceURLSuffix)
       : undefined;
 
-    const description =
+    let description =
       importAnswers.includeComments && issue.comments
         ? await buildComments(client, issueDescription || "", issue.comments, importData)
         : issueDescription;
+
+    // Truncate description if it exceeds Linear's limit
+    if (description && description.length > MAX_DESCRIPTION_LENGTH) {
+      description = truncateDescription(description);
+    }
 
     const labelIds = issue.labels ? uniq(issue.labels.map(labelId => labelMapping[labelId].id)) : undefined;
 
@@ -281,6 +354,34 @@ export const importIssues = async (apiKey: string, importer: Importer, apiUrl?: 
 
     const formattedDueDate = issue.dueDate ? format(issue.dueDate, "yyyy-MM-dd") : undefined;
 
+    // Check for duplicate based on backlink URL
+    const issueBacklinkUrl = extractBacklinkUrl(description);
+    const existingDuplicate = issueBacklinkUrl ? existingIssueUrlMap[issueBacklinkUrl] : undefined;
+
+    if (existingDuplicate) {
+      // Issue already exists, skip it
+      skippedIssues.push({
+        externalUrl: issueBacklinkUrl,
+        linearIssueId: existingDuplicate.id,
+        linearIssueTitle: existingDuplicate.title,
+        linearUrl: existingDuplicate.url,
+      });
+      issueCursor++;
+      issuesProgressBar.update(issueCursor);
+      continue;
+    }
+
+    if (dryRun) {
+      // In dry-run mode, just track what would be created
+      wouldCreateIssues.push({
+        title: issue.title,
+        externalUrl: issueBacklinkUrl,
+      });
+      issueCursor++;
+      issuesProgressBar.update(issueCursor);
+      continue;
+    }
+
     try {
       const createdIssue = await createIssueWithRetries(client, {
         teamId,
@@ -310,6 +411,43 @@ export const importIssues = async (apiKey: string, importer: Importer, apiUrl?: 
   }
 
   issuesProgressBar.stop();
+
+  if (dryRun) {
+    console.info(chalk.blue.bold("DRY RUN - No issues were actually created.\n"));
+
+    if (skippedIssues.length > 0) {
+      console.info(chalk.yellow.bold(`\n${skippedIssues.length} issue(s) would be skipped (already exist in Linear):`));
+      console.info(chalk.gray("-".repeat(80)));
+
+      for (const skipped of skippedIssues) {
+        console.info(chalk.white(`External URL: ${skipped.externalUrl}`));
+        console.info(chalk.dim(`  → Linear issue: ${skipped.linearIssueTitle}`));
+        console.info(chalk.dim(`  → Linear URL: ${skipped.linearUrl}`));
+        console.info(chalk.dim(`  → Issue ID: ${skipped.linearIssueId}\n`));
+      }
+    }
+
+    if (wouldCreateIssues.length > 0) {
+      console.info(chalk.green.bold(`\n${wouldCreateIssues.length} new issue(s) would be created:\n`));
+      console.info(chalk.gray("-".repeat(80)));
+
+      for (const issue of wouldCreateIssues) {
+        console.info(chalk.white(`Title: ${issue.title}`));
+        if (issue.externalUrl) {
+          console.info(chalk.dim(`  → External URL: ${issue.externalUrl}\n`));
+        } else {
+          console.info(chalk.dim(`  → No external URL\n`));
+        }
+      }
+    }
+
+    console.info(chalk.green(`\nTotal: ${skippedIssues.length} skipped, ${wouldCreateIssues.length} created`));
+    return;
+  }
+
+  if (skippedIssues.length > 0) {
+    console.info(chalk.yellow(`${skippedIssues.length} issue(s) skipped (already exist in Linear)`));
+  }
 
   console.info(chalk.green(`${importer.name} issues imported to your team: https://linear.app/team/${teamKey}/all`));
 };
@@ -349,4 +487,56 @@ const createIssueWithRetries = async (
       throw error;
     }
   }
+};
+
+/**
+ * Truncates the issue description to fit within Linear's 250,000 character limit.
+ * Preserves the original description and truncates comments from the end if needed.
+ * Always preserves the backlink URL at the end.
+ */
+const truncateDescription = (description: string): string => {
+  if (description.length <= MAX_DESCRIPTION_LENGTH) {
+    return description;
+  }
+
+  // Extract and preserve the backlink URL
+  const backlinkMatch = description.match(/(\n\n\[View original issue in [^\]]+\]\(<?[^>)]+>?\))/);
+  const backlink = backlinkMatch ? backlinkMatch[0] : "";
+  const contentWithoutBacklink = backlinkMatch ? description.slice(0, -backlink.length) : description;
+
+  if (contentWithoutBacklink.length <= MAX_DESCRIPTION_LENGTH) {
+    return description;
+  }
+
+  // Find the separator between description and comments
+  const separatorIndex = contentWithoutBacklink.indexOf("\n\n---\n\n");
+
+  if (separatorIndex === -1) {
+    // No comments section, just truncate the description
+    const descriptionNotice = "\n\n[⚠️ Description truncated due to length limit]";
+    const descriptionAllowedLength = MAX_DESCRIPTION_LENGTH - backlink.length - descriptionNotice.length;
+    return contentWithoutBacklink.slice(0, descriptionAllowedLength) + descriptionNotice + backlink;
+  }
+
+  // Preserve the original description
+  const originalDescription = contentWithoutBacklink.slice(0, separatorIndex);
+  const commentsSection = contentWithoutBacklink.slice(separatorIndex);
+
+  if (originalDescription.length >= MAX_DESCRIPTION_LENGTH - backlink.length) {
+    // Original description is already too long
+    const descriptionNotice = "\n\n[⚠️ Description truncated due to length limit]";
+    const descriptionAllowedLength = MAX_DESCRIPTION_LENGTH - backlink.length - descriptionNotice.length;
+    return originalDescription.slice(0, descriptionAllowedLength) + descriptionNotice + backlink;
+  }
+
+  // Calculate space available for comments
+  const truncationNotice = "\n\n[⚠️ Comments truncated due to length limit]";
+  const allowedLength = MAX_DESCRIPTION_LENGTH - originalDescription.length - backlink.length - truncationNotice.length;
+
+  if (allowedLength <= 0) {
+    return originalDescription + truncationNotice + backlink;
+  }
+
+  // Truncate comments from the end
+  return originalDescription + commentsSection.slice(0, allowedLength) + truncationNotice + backlink;
 };

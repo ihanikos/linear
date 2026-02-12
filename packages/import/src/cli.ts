@@ -107,7 +107,8 @@ inquirer.registerPrompt("filePath", inquirerFilePath);
     if (importer) {
       const apiUrlIndex = process.argv.indexOf("--apiUrl");
       const apiUrl = apiUrlIndex > -1 ? process.argv[apiUrlIndex + 1] : undefined;
-      await importIssues(importAnswers.linearApiKey, importer, apiUrl);
+      const dryRun = process.argv.includes("--dry-run");
+      await importIssues(importAnswers.linearApiKey, importer, apiUrl, dryRun);
     }
   } catch (error) {
     const userFriendlyMessage = error.errors?.[0]?.message;
