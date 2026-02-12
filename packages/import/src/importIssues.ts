@@ -29,6 +29,8 @@ enum IssueStatus {
   Completed = "completed",
 }
 
+const MAX_DESCRIPTION_LENGTH = 250000;
+
 const defaultStateColors: Record<IssueStatus, string> = {
   [IssueStatus.Backlog]: "#bec2c8",
   [IssueStatus.Started]: "#f2c94c",
@@ -234,10 +236,15 @@ export const importIssues = async (apiKey: string, importer: Importer, apiUrl?: 
       ? await replaceImagesInMarkdown(client, issue.description, importData.resourceURLSuffix)
       : undefined;
 
-    const description =
+    let description =
       importAnswers.includeComments && issue.comments
         ? await buildComments(client, issueDescription || "", issue.comments, importData)
         : issueDescription;
+
+    // Truncate description if it exceeds Linear's limit
+    if (description && description.length > MAX_DESCRIPTION_LENGTH) {
+      description = truncateDescription(description);
+    }
 
     const labelIds = issue.labels ? uniq(issue.labels.map(labelId => labelMapping[labelId].id)) : undefined;
 
@@ -349,4 +356,46 @@ const createIssueWithRetries = async (
       throw error;
     }
   }
+};
+
+/**
+ * Truncates the issue description to fit within Linear's 250,000 character limit.
+ * Preserves the original description and truncates comments from the end if needed.
+ */
+const truncateDescription = (description: string): string => {
+  if (description.length <= MAX_DESCRIPTION_LENGTH) {
+    return description;
+  }
+
+  // Find the separator between description and comments
+  const separatorIndex = description.indexOf("\n\n---\n\n");
+
+  if (separatorIndex === -1) {
+    // No comments section, just truncate the description
+    const descriptionNotice = "\n\n[⚠️ Description truncated due to length limit]";
+    const descriptionAllowedLength = MAX_DESCRIPTION_LENGTH - descriptionNotice.length;
+    return description.slice(0, descriptionAllowedLength) + descriptionNotice;
+  }
+
+  // Preserve the original description
+  const originalDescription = description.slice(0, separatorIndex);
+  const commentsSection = description.slice(separatorIndex);
+
+  if (originalDescription.length >= MAX_DESCRIPTION_LENGTH) {
+    // Original description is already too long
+    const descriptionNotice = "\n\n[⚠️ Description truncated due to length limit]";
+    const descriptionAllowedLength = MAX_DESCRIPTION_LENGTH - descriptionNotice.length;
+    return originalDescription.slice(0, descriptionAllowedLength) + descriptionNotice;
+  }
+
+  // Calculate space available for comments
+  const truncationNotice = "\n\n[⚠️ Comments truncated due to length limit]";
+  const allowedLength = MAX_DESCRIPTION_LENGTH - originalDescription.length - truncationNotice.length;
+
+  if (allowedLength <= 0) {
+    return originalDescription + truncationNotice;
+  }
+
+  // Truncate comments from the end
+  return originalDescription + commentsSection.slice(0, allowedLength) + truncationNotice;
 };
