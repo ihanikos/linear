@@ -1,0 +1,31 @@
+{
+  "name": "linear-bulk-ops",
+  "description": "Bulk operations for Linear issues and labels",
+  "version": "1.0.0",
+  "author": "Linear",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "linear-bulk-ops": "./dist/cli.cjs"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsdown --clean --format cjs src/cli.ts",
+    "dev": "ts-node src/cli.ts"
+  },
+  "dependencies": {
+    "@linear/sdk": "workspace:*",
+    "chalk": "^4.1.2",
+    "cli-progress": "^3.12.0",
+    "dotenv": "^16.3.1",
+    "ora": "^5.4.1"
+  },
+  "devDependencies": {
+    "@types/cli-progress": "^3.11.5",
+    "tsdown": "catalog:",
+    "ts-node": "catalog:",
+    "typescript": "catalog:"
+  }
+}
